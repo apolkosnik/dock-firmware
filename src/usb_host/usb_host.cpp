@@ -10,6 +10,7 @@
 #include "hardware/gpio.h"
 #include "host/hcd.h"
 #include "log/log.h"
+#include "net/net_relay.h"
 #include "pico/time.h"
 #include "pio_usb.h"
 #include "priorities.h"
@@ -17,6 +18,7 @@
 #include "rust_api.h"
 #include "task.h"
 #include "tusb.h"
+#include "usb_host/ecm.h"
 #include "usb_host/guncon3.h"
 #include "usb_host/hid.h"
 #include "xinput_host.h"
@@ -49,12 +51,30 @@ static uint8_t configDescriptorBuf[256];
 static uint8_t handheldOutPacketBuf[64];
 static bool handheldOutPacketBusy = false;
 
+// The network (include/net/net_relay.h): frames from the Ethernet adapter
+// wait here in pieces for the handheld (24 frames of the largest size: a
+// TCP window's worth, which a sender puts on the wire at once);
+// the handheld's frames come on its vendor bulk IN endpoint, which is read
+// only while there is an adapter. The handheld is told of the adapter when
+// that changes, and again every second (it forgets it when it docks),
+// with what the dock knows of the adapter for the handheld to show.
+static net::PacketQueue<624> netQueue;
+static net::Reassembler netFromHandheld;
+static uint8_t handheldInPacketBuf[64];
+static bool handheldInPacketBusy = false;
+static uint8_t netLinkTold = 0;
+static bool netLinkDue = false;
+static uint32_t netLinkToldAtMs = 0;
+constexpr uint32_t kNetLinkRepeatMs = 1000;
+
 } // namespace
 
 static void control_xfer_complete_cb(tuh_xfer_t* xfer);
 static void config_descriptor_xfer_complete_cb(tuh_xfer_t* xfer);
 static void bulk_out_xfer_complete_cb(tuh_xfer_t* xfer);
+static void bulk_in_xfer_complete_cb(tuh_xfer_t* xfer);
 static void pump_handheld_packet_queue(void);
+static void pump_handheld_net(void);
 
 void usb_host_task(void*)
 {
@@ -75,6 +95,7 @@ void usb_host_task(void*)
     while (1) {
         tuh_task_ext(1, false);
         UsbHidPoll();
+        pump_handheld_net();
         pump_handheld_packet_queue();
     }
 }
@@ -235,7 +256,80 @@ void tuh_umount_cb(uint8_t dev_addr)
     printf("Unmounted USB device address=%d\n", dev_addr);
     if (handheld_device.has_value() && handheld_device->address == dev_addr) {
         handheld_device.reset();
+        netQueue.Clear();
         rust_event_handheld_unmount();
+    }
+}
+
+// A device whose first configuration is not the one to use (a Realtek
+// Ethernet adapter: its second is CDC Ethernet): TinyUSB goes on to the next.
+bool tuh_enum_descriptor_configuration_cb(uint8_t dev_addr, uint8_t cfg_index, const tusb_desc_configuration_t* desc_config)
+{
+    uint16_t vid = 0;
+    uint16_t pid = 0;
+    tusb_desc_device_t desc_device = { };
+    const bool known = tuh_vid_pid_get(dev_addr, &vid, &pid);
+    const bool skip = known && ecm::SkipConfiguration(vid, pid, cfg_index);
+    tuh_descriptor_get_device_local(dev_addr, &desc_device);
+    ecm::NoteDevice(vid, pid, desc_device.bNumConfigurations, reinterpret_cast<const uint8_t*>(desc_config), skip);
+    if (skip) {
+        printf("USB device %04X:%04X: configuration %u skipped for its CDC Ethernet one\n", vid, pid, cfg_index + 1);
+        return false;
+    }
+    return true;
+}
+
+void HandheldQueueNetFrame(const uint8_t* frame, size_t len)
+{
+    if (!handheld_device.has_value()) {
+        return;
+    }
+    netQueue.PushFrame(frame, len);
+}
+
+// The handheld's frames for the network, and what it is told of the adapter.
+static void pump_handheld_net()
+{
+    if (!handheld_device.has_value()) {
+        netLinkTold = 0;
+        netLinkDue = false;
+        handheldInPacketBusy = false;
+        return;
+    }
+    ecm::Poll();
+    const uint8_t up = ecm::LinkFlags();
+    const uint32_t now = to_ms_since_boot(get_absolute_time());
+    if (up != netLinkTold || now - netLinkToldAtMs >= kNetLinkRepeatMs) {
+        netLinkTold = up;
+        netLinkToldAtMs = now;
+        netLinkDue = true;
+        if (!up) {
+            netQueue.Clear();
+        }
+    }
+    if (up && !handheldInPacketBusy && handheld_device->vendor_ep_in != 0xFF) {
+        tuh_xfer_t xfer = {
+            .daddr = handheld_device->address,
+            .ep_addr = handheld_device->vendor_ep_in,
+            .buflen = sizeof(handheldInPacketBuf),
+            .buffer = handheldInPacketBuf,
+            .complete_cb = bulk_in_xfer_complete_cb,
+            .user_data = 0,
+        };
+        handheldInPacketBusy = tuh_edpt_xfer(&xfer);
+    }
+}
+
+static void bulk_in_xfer_complete_cb(tuh_xfer_t* xfer)
+{
+    handheldInPacketBusy = false;
+    if (xfer->result != XFER_RESULT_SUCCESS) {
+        return;
+    }
+    const size_t len = netFromHandheld.Push(handheldInPacketBuf, xfer->actual_len);
+    if (len != 0) {
+        // (dropped if the frame before is still going out)
+        ecm::SendFrame(netFromHandheld.data(), len);
     }
 }
 
@@ -331,6 +425,7 @@ usbh_class_driver_t const* usbh_app_driver_get_cb(uint8_t* driver_count)
     static const usbh_class_driver_t drivers[] = {
         usbh_guncon3_driver,
         usbh_xinput_driver,
+        usbh_ecm_driver,
     };
     *driver_count = sizeof(drivers) / sizeof(drivers[0]);
     return drivers;
@@ -371,8 +466,24 @@ void pump_handheld_packet_queue()
         return;
     }
 
+    // The pads' reports first, then the network.
     size_t packet_len = sizeof(handheldOutPacketBuf);
     bool has_packet = rust_handheld_pop_next_packet(handheldOutPacketBuf, &packet_len);
+    if (!has_packet && netLinkDue) {
+        netLinkDue = false;
+        uint8_t report[ecm::kReportSizeAll];
+        ecm::GetReport(report);
+        report[16] = static_cast<uint8_t>(netQueue.dropped());
+        report[17] = static_cast<uint8_t>(netQueue.dropped() >> 8);
+        report[18] = static_cast<uint8_t>(netFromHandheld.dropped());
+        report[19] = static_cast<uint8_t>(netFromHandheld.dropped() >> 8);
+        packet_len = net::MakeLinkReport(netLinkTold, report, sizeof(report), handheldOutPacketBuf);
+        has_packet = true;
+    }
+    if (!has_packet) {
+        packet_len = netQueue.Pop(handheldOutPacketBuf);
+        has_packet = packet_len != 0;
+    }
     if (!has_packet) {
         return;
     }

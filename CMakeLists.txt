@@ -27,6 +27,21 @@ set(INCLUDE ${CMAKE_CURRENT_LIST_DIR}/include)
 set(EXTERNAL_DIR ${CMAKE_CURRENT_LIST_DIR}/external)
 
 set(PICO_TINYUSB_PATH ${EXTERNAL_DIR}/tinyusb)
+# TinyUSB fixes this firmware needs (patches/tinyusb): applied to the
+# submodule's working tree when they are not there yet
+file(GLOB TINYUSB_PATCHES ${CMAKE_CURRENT_LIST_DIR}/patches/tinyusb/*.patch)
+foreach(TINYUSB_PATCH ${TINYUSB_PATCHES})
+    execute_process(COMMAND git apply --reverse --check ${TINYUSB_PATCH}
+        WORKING_DIRECTORY ${PICO_TINYUSB_PATH} RESULT_VARIABLE TINYUSB_PATCH_MISSING OUTPUT_QUIET ERROR_QUIET)
+    if (NOT TINYUSB_PATCH_MISSING EQUAL 0)
+        execute_process(COMMAND git apply ${TINYUSB_PATCH}
+            WORKING_DIRECTORY ${PICO_TINYUSB_PATH} RESULT_VARIABLE TINYUSB_PATCH_FAILED)
+        if (NOT TINYUSB_PATCH_FAILED EQUAL 0)
+            message(FATAL_ERROR "TinyUSB patch does not apply: ${TINYUSB_PATCH}")
+        endif()
+        message(STATUS "TinyUSB patch applied: ${TINYUSB_PATCH}")
+    endif()
+endforeach()
 set(BTSTACK_ROOT ${PICO_SDK_PATH}/lib/btstack)
 set(BLUEPAD32_ROOT ${EXTERNAL_DIR}/bluepad32)
 set(PICO_PIO_USB_PATH ${EXTERNAL_DIR}/Pico-PIO-USB)
@@ -75,6 +90,7 @@ add_executable(dock-firmware
     ${SRC}/usb_host/usb_host.cpp
     ${SRC}/usb_host/xinput.cpp
     ${SRC}/usb_host/guncon3.cpp
+    ${SRC}/usb_host/ecm.cpp
     ${SRC}/usb_host/guncon3_protocol.cpp
     ${SRC}/usb_host/hid_drivers/generic.cpp
     ${SRC}/usb_host/hid_drivers/keyboard.cpp
