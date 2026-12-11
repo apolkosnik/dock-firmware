@@ -1,5 +1,6 @@
 #include "bluetooth/bluetooth.h"
 
+#include <algorithm>
 #include <new>
 
 #include "FreeRTOS.h"
@@ -13,7 +14,10 @@
 
 namespace {
 constexpr size_t kStackSize = 16 * 1024;
-}
+
+/// Threshold for reporting triggers as L2/R2 presses
+constexpr int32_t kTriggerThreshold = 32;
+} // namespace
 
 struct GamepadInfo {
     uint32_t id;
@@ -59,7 +63,8 @@ static void platform_on_init_complete(void) {
         /* conn_latency */ 0,
         /* supervision_timeout */ 0x0048,
         /* min_ce_length */ 2,
-        /* max_ce_length */ 0x0030);
+        /* max_ce_length */ 0x0030
+    );
 
     uni_bt_list_keys_unsafe();
 
@@ -69,8 +74,12 @@ static void platform_on_init_complete(void) {
     uni_property_dump_all();
 }
 
-static uni_error_t platform_on_device_discovered(bd_addr_t addr, const char* name, uint16_t device_class,
-                                                 uint8_t rssi) {
+static uni_error_t platform_on_device_discovered(
+    bd_addr_t addr,
+    const char* name,
+    uint16_t device_class,
+    uint8_t rssi
+) {
     (void)addr;
     (void)name;
     (void)device_class;
@@ -100,6 +109,28 @@ static void platform_on_device_disconnected(uni_hid_device_t* d) {
     rust_event_gamepad_disconnected(GetGamepadInfo(d)->id);
 }
 
+static bool has_analog_sticks(uni_hid_device_t* d) {
+    // TODO figure out if we need to hardcode these
+    if (d->controller_type == k_eControllerType_iCadeController
+        || d->controller_type == k_eControllerType_SmartTVRemoteController
+        || d->controller_type == k_eControllerType_AtariJoystick) {
+        return false;
+    }
+    // Nintendo Online SNES and Genesis
+    if (d->vendor_id == 0x057e && (d->product_id == 0x2017 || d->product_id == 0x201e)) {
+        return false;
+    }
+    // 8BitDo digital controllers
+    if (d->vendor_id == 0x2820 && d->product_id == 0x0009) {
+        return false;
+    }
+    if (d->vendor_id == 0x2dc8
+        && (d->product_id == 0x0651 || d->product_id == 0x2830 || d->product_id == 0x2840 || d->product_id == 0x3230)) {
+        return false;
+    }
+    return true;
+}
+
 static uni_error_t platform_on_device_ready(uni_hid_device_t* d) {
     logi("my_platform: device ready: %p\n", d);
 
@@ -116,7 +147,8 @@ static uni_error_t platform_on_device_ready(uni_hid_device_t* d) {
         gamepad_id,
         info->is_mouse ? mouse::kGamepadKindMouse : (uint32_t)d->controller_type,
         device_id,
-        false
+        /* wired= */ false,
+        has_analog_sticks(d)
     );
 
     if (info->is_mouse) {
@@ -137,18 +169,25 @@ static void platform_on_controller_data(uni_hid_device_t* d, uni_controller_t* c
         uni_gamepad_t* gp = &ctl->gamepad;
 
         GamepadData data;
-        data.buttons = ((gp->buttons & 0b1111) << 0) | ((gp->dpad & 0b1111) << 4) | ((gp->misc_buttons & 0b1111) << 8) |
-                       (((gp->buttons & 0b1111110000) >> 4) << 12);
-        data.lx = (int16_t)(gp->axis_x << 6);
-        data.ly = (int16_t)(gp->axis_y << 6);
-        data.lz = (uint16_t)(gp->brake << 6);
-        data.rx = (int16_t)(gp->axis_rx << 6);
-        data.ry = (int16_t)(gp->axis_ry << 6);
-        data.rz = (uint16_t)(gp->throttle << 6);
-        rust_event_gamepad_data(
-            GetGamepadInfo(d)->id,
-            data
-        );
+        data.buttons = ((gp->buttons & 0b1111) << 0) | ((gp->dpad & 0b1111) << 4) | ((gp->misc_buttons & 0b1111) << 8)
+            | (((gp->buttons & 0b1111110000) >> 4) << 12);
+        data.buttons |= (gp->brake > kTriggerThreshold) ? (1 << 14) : 0;
+        data.buttons |= (gp->throttle > kTriggerThreshold) ? (1 << 15) : 0;
+        auto scale_stick = [](int32_t v) -> int16_t {
+            return static_cast<int16_t>(std::clamp<int32_t>(v, -512, 511) * 64);
+        };
+        auto scale_trigger = [](int32_t v) -> int16_t {
+            v = std::clamp<int32_t>(v, 0, 1023);
+            return static_cast<int16_t>(v * INT16_MAX / 1023);
+        };
+
+        data.lx = scale_stick(gp->axis_x);
+        data.ly = scale_stick(gp->axis_y);
+        data.lz = scale_trigger(gp->brake);
+        data.rx = scale_stick(gp->axis_rx);
+        data.ry = scale_stick(gp->axis_ry);
+        data.rz = scale_trigger(gp->throttle);
+        rust_event_gamepad_data(GetGamepadInfo(d)->id, data);
 
         static size_t num_events = 0;
         static TickType_t events_since = 0;
@@ -247,7 +286,13 @@ void BluetoothEnablePairing(bool enable) {
 void InitBluetooth() {
     // Create USB task, pin it to core 0.
     TaskHandle_t task_handle;
-    xTaskCreate(bluetooth_task, "bt", kStackSize, NULL, static_cast<UBaseType_t>(TaskPriority::kBluetooth),
-                &task_handle);
+    xTaskCreate(
+        bluetooth_task,
+        "bt",
+        kStackSize,
+        NULL,
+        static_cast<UBaseType_t>(TaskPriority::kBluetooth),
+        &task_handle
+    );
     vTaskCoreAffinitySet(task_handle, 1 << 0);
 }

@@ -235,7 +235,7 @@ bool Guncon3SetConfig(uint8_t dev_addr, uint8_t itf_num)
 
     uint8_t device_id[8];
     memset(device_id, 0, sizeof(device_id));
-    rust_event_gamepad_connected(gun->gamepad_id, guncon3::kGamepadKindLightGun, device_id, true);
+    rust_event_gamepad_connected(gun->gamepad_id, guncon3::kGamepadKindLightGun, device_id, /* wired= */ true, /* has_analog= */ false);
 
     usbh_driver_set_config_complete(dev_addr, itf_num);
     return true;

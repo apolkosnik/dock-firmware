@@ -74,6 +74,10 @@ bool IsHidGamepad(std::span<const uint8_t> descriptor) {
 void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_report, uint16_t desc_len) {
     log_info("USB HID device mount dev_addr=%u instance=%u", dev_addr, instance);
 
+    // (upstream v1.0.3 returns here for every interface that is not a
+    // gamepad; this fork takes keyboards and mice too, and sorts below)
+    std::span<const uint8_t> descriptor(desc_report, static_cast<size_t>(desc_len));
+
     // Find an empty slot.
     std::optional<UsbHidGamepad>* slot = nullptr;
     for (auto& gp : gamepads) {
@@ -93,7 +97,6 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_re
     gamepad->instance = instance;
 
     // Find a driver.
-    std::span<const uint8_t> descriptor(desc_report, static_cast<size_t>(desc_len));
     uint16_t vid;
     uint16_t pid;
     tuh_vid_pid_get(dev_addr, &vid, &pid);
@@ -125,7 +128,8 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_re
         gamepad->gamepad_id,
         gamepad->driver->GetGamepadKind(),
         device_id,
-        true
+        /* wired= */ true,
+        /* has_analog= */ true
     );
 }
 

@@ -65,7 +65,7 @@ impl Handheld {
         // 4 byte: id
         // 4 byte: flags (handheld firmware v1.1.0-beta4)
         //   bit 0: has_analog (the handheld then reports an analog gamepad
-        //   to cores with extended input)
+        //   to cores with extended input; not for a mouse, gun or keyboard)
         // 8 byte: gamepad device ID
         // 32 byte: model name (\0 terminated)
         let mut buf = [0u8; 48];
@@ -271,15 +271,25 @@ fn push_back_locked(queue: &mut VecDeque<Packet>, packet: Packet) {
             return;
         }
 
-        // If the last packet pushed is a (non-mouse, non-keyboard) REQ_GAMEPAD_DATA packet, just replace it.
-        if let Some(back) = queue.back_mut()
-            && let Some((_, back_data)) = back.get_gamepad_data()
-            && !back_data.is_mouse()
-            && !back_data.is_keyboard()
-        {
-            *back = packet;
-            log::warn!("Dropping gamepad data");
-            return;
+        // If there is already a (non-mouse, non-keyboard) REQ_GAMEPAD_DATA
+        // packet for this controller in the queue, replace it (upstream
+        // v1.0.3: the newest one of this controller, not only the last one,
+        // so another controller's packets in between do not stop it). Not
+        // across a keyboard packet: the gamepad's state would then reach the
+        // handheld before a key that came first. Nor across another kind of
+        // packet (a controller connected or gone).
+        for queued in queue.iter_mut().rev() {
+            let Some((queued_id, queued_data)) = queued.get_gamepad_data() else {
+                break;
+            };
+            if queued_data.is_keyboard() {
+                break;
+            }
+            if queued_id == id && !queued_data.is_mouse() {
+                *queued = packet;
+                log::warn!("Dropping gamepad data");
+                return;
+            }
         }
     }
 
@@ -298,7 +308,7 @@ mod tests {
     fn mouse(id: u32, buttons: u32, dx: i16, dy: i16, wheel: i16) -> Packet {
         Packet::gamepad_data(
             GamepadId(id),
-            &GamepadData::new(buttons::MOUSE | buttons, dx, dy, wheel as u16, 0, 0, 0),
+            &GamepadData::new(buttons::MOUSE | buttons, dx, dy, wheel, 0, 0, 0),
         )
     }
 
@@ -421,6 +431,37 @@ mod tests {
             contents(&q),
             [(REQ_GAMEPAD_DATA, Some((1, buttons::MOUSE, i16::MAX, i16::MIN, i16::MAX)))]
         );
+    }
+
+    #[test]
+    fn two_gamepads_coalesce_independently() {
+        // (upstream v1.0.3's fix: the newest packet of the same controller is
+        // replaced, not only the last packet in the queue)
+        let mut q = VecDeque::new();
+        push_back_locked(&mut q, gamepad(1, buttons::A));
+        push_back_locked(&mut q, gamepad(2, buttons::A));
+        push_back_locked(&mut q, gamepad(1, buttons::B));
+        push_back_locked(&mut q, gamepad(2, buttons::B));
+        // a mouse in between does not stop it either
+        push_back_locked(&mut q, mouse(7, 0, 1, 0, 0));
+        push_back_locked(&mut q, gamepad(1, buttons::A | buttons::B));
+        assert_eq!(
+            contents(&q),
+            [
+                (REQ_GAMEPAD_DATA, Some((1, buttons::A | buttons::B, 0, 0, 0))),
+                (REQ_GAMEPAD_DATA, Some((2, buttons::B, 0, 0, 0))),
+                (REQ_GAMEPAD_DATA, Some((7, buttons::MOUSE, 1, 0, 0))),
+            ]
+        );
+    }
+
+    #[test]
+    fn gamepad_packets_are_not_replaced_across_a_connect() {
+        let mut q = VecDeque::new();
+        push_back_locked(&mut q, gamepad(1, buttons::A));
+        push_back_locked(&mut q, Packet::new(REQ_GAMEPAD_DISCONNECT, &[1, 0, 0, 0]));
+        push_back_locked(&mut q, gamepad(1, buttons::B));
+        assert_eq!(q.len(), 3);
     }
 
     #[test]

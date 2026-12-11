@@ -42,7 +42,7 @@ pub mod buttons {
     // Mouse reports (USB HID mice: src/usb_host/hid_drivers/mouse.cpp, Bluetooth
     // mice: src/bluetooth/bluetooth.cpp). lx/ly are the sums of dx/dy since the
     // previous transmitted packet (i16, right/down positive, saturating), lz is
-    // the wheel sum as u16 two's complement, rx/ry/rz are 0.
+    // the wheel sum (i16, saturating), rx/ry/rz are 0.
     pub const MOUSE_LEFT: u32 = 1 << 0;
     pub const MOUSE_RIGHT: u32 = 1 << 1;
     pub const MOUSE_MIDDLE: u32 = 1 << 2;
@@ -75,36 +75,40 @@ pub struct Gamepad {
     pub kind: u32,
     pub device_id: [u8; 8],
     pub wired: bool,
+    pub has_analog: bool,
 }
 
 impl Gamepad {
-    /// Gamepad-connect flags. Bit 0, has_analog: a gamepad has sticks (a
-    /// pad without them reports them centred); a light gun's or a mouse's
-    /// lx/ly are its aim or movement, a keyboard's its keys, not sticks.
+    /// Gamepad-connect flags. Bit 0, has_analog: a gamepad that has sticks
+    /// (as its driver says); a light gun's or a mouse's lx/ly are its aim or
+    /// movement, a keyboard's its keys, not sticks.
     pub fn flags(&self) -> u32 {
-        let analog = self.kind != kind::LIGHT_GUN && self.kind != kind::MOUSE && self.kind != kind::KEYBOARD;
+        let analog = self.has_analog
+            && self.kind != kind::LIGHT_GUN
+            && self.kind != kind::MOUSE
+            && self.kind != kind::KEYBOARD;
         analog as u32
     }
 }
 
-#[repr(C, packed)]
+#[repr(C)]
 #[derive(Copy, Clone, Debug)]
 pub struct GamepadData {
     buttons: u32,
     lx: i16,
     ly: i16,
-    lz: u16,
+    lz: i16,
     rx: i16,
     ry: i16,
-    rz: u16,
+    rz: i16,
 }
 
 impl GamepadData {
-    /// Size on the wire (and in memory: the struct is packed).
+    /// Size on the wire (and in memory: no padding, checked below).
     pub const SIZE: usize = 16;
 
     #[allow(unused)]
-    pub const fn new(buttons: u32, lx: i16, ly: i16, lz: u16, rx: i16, ry: i16, rz: u16) -> Self {
+    pub const fn new(buttons: u32, lx: i16, ly: i16, lz: i16, rx: i16, ry: i16, rz: i16) -> Self {
         GamepadData {
             buttons,
             lx,
@@ -125,10 +129,10 @@ impl GamepadData {
             buttons: u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
             lx: u16_at(4) as i16,
             ly: u16_at(6) as i16,
-            lz: u16_at(8),
+            lz: u16_at(8) as i16,
             rx: u16_at(10) as i16,
             ry: u16_at(12) as i16,
-            rz: u16_at(14),
+            rz: u16_at(14) as i16,
         })
     }
 
@@ -164,19 +168,21 @@ impl GamepadData {
     /// mouse: the deltas add up (saturating), everything else is the newer
     /// packet's.
     pub fn merge_mouse(&self, newer: &GamepadData) -> GamepadData {
-        let (lx, ly, lz) = (self.lx, self.ly, self.lz as i16);
-        let (nlx, nly, nlz) = (newer.lx, newer.ly, newer.lz as i16);
+        let (lx, ly, lz) = (self.lx, self.ly, self.lz);
+        let (nlx, nly, nlz) = (newer.lx, newer.ly, newer.lz);
         GamepadData {
             buttons: newer.buttons,
             lx: lx.saturating_add(nlx),
             ly: ly.saturating_add(nly),
-            lz: lz.saturating_add(nlz) as u16,
+            lz: lz.saturating_add(nlz),
             rx: newer.rx,
             ry: newer.ry,
             rz: newer.rz,
         }
     }
 }
+
+const _: () = assert!(core::mem::size_of::<GamepadData>() == GamepadData::SIZE);
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GamepadId(pub u32);
@@ -197,7 +203,7 @@ mod tests {
 
     #[test]
     fn bytes_round_trip() {
-        let d = GamepadData::new(0x4000_0005, -2, 32767, 0xFFFF, 1, -1, 7);
+        let d = GamepadData::new(0x4000_0005, -2, 32767, -1, 1, -1, 7);
         let b = d.to_le_bytes();
         assert_eq!(&b[0..4], &[0x05, 0x00, 0x00, 0x40]);
         assert_eq!(&b[4..6], &[0xFE, 0xFF]);
@@ -218,13 +224,13 @@ mod tests {
     #[test]
     fn merge_adds_deltas_and_takes_newer_buttons() {
         let a = GamepadData::new(buttons::MOUSE | buttons::MOUSE_LEFT, 10, -3, 1, 0, 0, 0);
-        let b = GamepadData::new(buttons::MOUSE | buttons::MOUSE_RIGHT, -4, -3, (-2i16) as u16, 0, 0, 0);
+        let b = GamepadData::new(buttons::MOUSE | buttons::MOUSE_RIGHT, -4, -3, -2, 0, 0, 0);
         let m = a.merge_mouse(&b);
         let (buttons, lx, ly, lz) = (m.buttons, m.lx, m.ly, m.lz);
         assert_eq!(buttons, buttons::MOUSE | buttons::MOUSE_RIGHT);
         assert_eq!(lx, 6);
         assert_eq!(ly, -6);
-        assert_eq!(lz as i16, -1);
+        assert_eq!(lz, -1);
     }
 
     #[test]
@@ -235,9 +241,9 @@ mod tests {
         let (lx, ly, lz) = (m.lx, m.ly, m.lz);
         assert_eq!(lx, i16::MAX);
         assert_eq!(ly, i16::MIN);
-        assert_eq!(lz as i16, i16::MAX);
-        let c = GamepadData::new(buttons::MOUSE, 0, 0, (-30000i16) as u16, 0, 0, 0);
+        assert_eq!(lz, i16::MAX);
+        let c = GamepadData::new(buttons::MOUSE, 0, 0, -30000, 0, 0, 0);
         let m = c.merge_mouse(&c);
-        assert_eq!(m.lz as i16, i16::MIN);
+        assert_eq!(m.lz, i16::MIN);
     }
 }

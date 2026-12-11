@@ -1,13 +1,12 @@
 #include <array>
 #include <optional>
 
+#include "controller/uni_controller_type.h"
 #include "host/usbh.h"
 #include "log/log.h"
 #include "rust_api.h"
 #include "tusb_config.h"
 #include "xinput_host.h"
-
-#include "controller/uni_controller_type.h"
 
 namespace {
 /// CFG_TUH_XINPUT is the number of XInput interfaces per device; one slot per
@@ -16,7 +15,7 @@ constexpr size_t kMaxGamepads = CFG_TUH_DEVICE_MAX * CFG_TUH_XINPUT;
 
 /// Threshold for reporting trigger buttons as digital L2/R2 press.
 constexpr uint8_t kTriggerThreshold = 8;
-}  // namespace
+} // namespace
 
 struct XinputGamepad {
     /// Gamepad slot ID
@@ -62,14 +61,18 @@ static void ReportEvent(uint32_t gamepad_id, xinputh_interface_t const* xid_itf)
     data.ly = (p->sThumbLY == INT16_MIN) ? INT16_MAX : -p->sThumbLY;
     data.rx = p->sThumbRX;
     data.ry = (p->sThumbRY == INT16_MIN) ? INT16_MAX : -p->sThumbRY;
-    data.lz = static_cast<uint16_t>(p->bLeftTrigger) << 8;
-    data.rz = static_cast<uint16_t>(p->bRightTrigger) << 8;
-    
+    data.lz = static_cast<int16_t>(static_cast<int32_t>(p->bLeftTrigger) * INT16_MAX / 255);
+    data.rz = static_cast<int16_t>(static_cast<int32_t>(p->bRightTrigger) * INT16_MAX / 255);
+
     rust_event_gamepad_data(gamepad_id, data);
 }
 
-void tuh_xinput_report_received_cb(uint8_t dev_addr, uint8_t instance, xinputh_interface_t const* xid_itf,
-                                   uint16_t len) {
+void tuh_xinput_report_received_cb(
+    uint8_t dev_addr,
+    uint8_t instance,
+    xinputh_interface_t const* xid_itf,
+    uint16_t len
+) {
     static_cast<void>(len);
     if (xid_itf->last_xfer_result == XFER_RESULT_SUCCESS && xid_itf->connected && xid_itf->new_pad_data) {
         // Report event
@@ -138,7 +141,8 @@ void tuh_xinput_mount_cb(uint8_t dev_addr, uint8_t instance, const xinputh_inter
             gamepad_id,
             (uint32_t)gamepad_type,
             device_id,
-            true
+            /* wired= */ true,
+            /* has_analog= */ true
         );
         return;
     }
