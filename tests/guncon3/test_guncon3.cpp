@@ -101,10 +101,11 @@ void CheckMapping(const uint8_t* plain, const GamepadData& g, int line)
     CHECK(g.buttons == e.buttons, "line %d buttons %08" PRIx32 " != %08" PRIx32, line, g.buttons, e.buttons);
     CHECK(g.lx == e.lx, "line %d lx %d != %d", line, g.lx, e.lx);
     CHECK(g.ly == e.ly, "line %d ly %d != %d", line, g.ly, e.ly);
-    CHECK(g.lz == e.lz, "line %d lz %u != %u", line, g.lz, e.lz);
+    // (lz and rz are i16 in GamepadData; the gun's Z is the 16 bits as they go on the wire)
+    CHECK(static_cast<uint16_t>(g.lz) == e.lz, "line %d lz %u != %u", line, static_cast<uint16_t>(g.lz), e.lz);
     CHECK(g.rx == e.rx, "line %d rx %d != %d", line, g.rx, e.rx);
     CHECK(g.ry == e.ry, "line %d ry %d != %d", line, g.ry, e.ry);
-    CHECK(g.rz == e.rz, "line %d rz %u != %u", line, g.rz, e.rz);
+    CHECK(static_cast<uint16_t>(g.rz) == e.rz, "line %d rz %u != %u", line, static_cast<uint16_t>(g.rz), e.rz);
 }
 
 // Serialise the way rust/src/handheld.rs does for REQ_GAMEPAD_DATA (id LE, then
@@ -120,10 +121,10 @@ void CheckWire(const GamepadData& g, uint32_t id, int line)
     CHECK((buf[7] & 0x80) != 0, "line %d wire bit31 missing", line);
     CHECK(static_cast<int16_t>(u16(8)) == g.lx, "line %d wire lx", line);
     CHECK(static_cast<int16_t>(u16(10)) == g.ly, "line %d wire ly", line);
-    CHECK(u16(12) == g.lz, "line %d wire lz", line);
+    CHECK(u16(12) == static_cast<uint16_t>(g.lz), "line %d wire lz", line);
     CHECK(static_cast<int16_t>(u16(14)) == g.rx, "line %d wire rx", line);
     CHECK(static_cast<int16_t>(u16(16)) == g.ry, "line %d wire ry", line);
-    CHECK(u16(18) == g.rz, "line %d wire rz", line);
+    CHECK(u16(18) == static_cast<uint16_t>(g.rz), "line %d wire rz", line);
 }
 
 void FixedCases()
@@ -162,7 +163,7 @@ void FixedCases()
           "all buttons %08" PRIx32, g.buttons);
     CHECK(g.lx == INT16_MIN, "lx min %d", g.lx);
     CHECK(g.ly == INT16_MAX, "ly from INT16_MIN %d", g.ly);
-    CHECK(g.lz == 0xFFFF, "lz %u", g.lz);
+    CHECK(static_cast<uint16_t>(g.lz) == 0xFFFF, "lz %u", static_cast<uint16_t>(g.lz));
     CHECK(g.rx == 0 && g.ry == 32512, "stick %d %d", g.rx, g.ry);
 
     // Y positive up becomes ly negative (up on screen = negative, positive down).

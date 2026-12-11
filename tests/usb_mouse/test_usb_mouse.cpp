@@ -472,7 +472,7 @@ void CheckWire(const GamepadData& g, int line)
     CHECK((buf[4] & 0x1F) == (g.buttons & 0x1F), "line %d wire buttons", line);
     CHECK(static_cast<int16_t>(buf[8] | (buf[9] << 8)) == g.lx, "line %d wire lx", line);
     CHECK(static_cast<int16_t>(buf[10] | (buf[11] << 8)) == g.ly, "line %d wire ly", line);
-    CHECK(static_cast<uint16_t>(buf[12] | (buf[13] << 8)) == g.lz, "line %d wire lz", line);
+    CHECK(static_cast<uint16_t>(buf[12] | (buf[13] << 8)) == static_cast<uint16_t>(g.lz), "line %d wire lz", line);
     for (int i = 14; i < 20; i++) {
         CHECK(buf[i] == 0, "line %d wire byte %d not zero", line, i);
     }
@@ -523,10 +523,10 @@ void TestAccumulator()
     }
     g = acc.Take(20000);
     CheckData(g, 0, -32768, 32767, -32768, __LINE__);
-    CHECK(g.lz == 0x8000, "wheel two's complement %04x", g.lz);
+    CHECK(static_cast<uint16_t>(g.lz) == 0x8000, "wheel two's complement %04x", static_cast<uint16_t>(g.lz));
     acc.Add({0, 0, 0, -1});
     g = acc.Take(30000);
-    CHECK(g.lz == 0xFFFF, "wheel -1 %04x", g.lz);
+    CHECK(static_cast<uint16_t>(g.lz) == 0xFFFF, "wheel -1 %04x", static_cast<uint16_t>(g.lz));
     acc.Add({0, 0, 0, 200});
     g = acc.Take(31000);
     CHECK(g.lz == 200, "wheel 200 %u", g.lz);
