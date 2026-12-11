@@ -23,21 +23,20 @@ namespace {
 int failures = 0;
 int checks = 0;
 
-#define CHECK(cond, ...)                                       \
-    do {                                                       \
-        checks++;                                              \
-        if (!(cond)) {                                         \
-            failures++;                                        \
-            if (failures <= 20) {                              \
+#define CHECK(cond, ...)                                               \
+    do {                                                               \
+        checks++;                                                      \
+        if (!(cond)) {                                                 \
+            failures++;                                                \
+            if (failures <= 20) {                                      \
                 printf("FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
-                printf(__VA_ARGS__);                           \
-                printf("\n");                                  \
-            }                                                  \
-        }                                                      \
+                printf(__VA_ARGS__);                                   \
+                printf("\n");                                          \
+            }                                                          \
+        }                                                              \
     } while (0)
 
-bool ParseHex(const char* s, uint8_t* out, size_t n)
-{
+bool ParseHex(const char* s, uint8_t* out, size_t n) {
     if (strlen(s) != n * 2) {
         return false;
     }
@@ -52,7 +51,7 @@ bool ParseHex(const char* s, uint8_t* out, size_t n)
 }
 
 // Expected mapping, written from the interface contract:
-//   lx = X (s16 LE bytes 3-4), ly = -Y (bytes 5-6, INT16_MIN -> INT16_MAX), lz = Z (u16 bytes 7-8)
+//   lx = X (s16 LE bytes 3-4), ly = -Y (bytes 5-6, INT16_MIN -> INT16_MAX), lz = Z (u16 bytes 7-8, raw bits in the int16_t field)
 //   rx/ry = (stickA_x - 128) << 8, (stickA_y - 128) << 8 (bytes 11/12), rz = 0
 //   buttons: bit0 trigger(d1&0x20) bit1 A1(d0&0x04) bit2 A2(d0&0x02) bit3 B1(d1&0x04)
 //            bit12 B2(d1&0x02) bit10 C1(d1&0x80) bit9 C2(d0&0x08) bit16 stickA(d2&0x80)
@@ -65,16 +64,15 @@ struct Expected {
     uint32_t rz;
 };
 
-Expected ExpectedFor(const uint8_t* p)
-{
-    Expected e { };
+Expected ExpectedFor(const uint8_t* p) {
+    Expected e{};
     struct {
         int byte;
         uint8_t mask;
         int bit;
     } const table[] = {
-        {1, 0x20, 0}, {0, 0x04, 1}, {0, 0x02, 2}, {1, 0x04, 3}, {1, 0x02, 12}, {1, 0x80, 10},
-        {0, 0x08, 9}, {2, 0x80, 16}, {2, 0x40, 17}, {1, 0x08, 18}, {1, 0x10, 19},
+        { 1, 0x20, 0 }, { 0, 0x04, 1 },  { 0, 0x02, 2 },  { 1, 0x04, 3 },  { 1, 0x02, 12 }, { 1, 0x80, 10 },
+        { 0, 0x08, 9 }, { 2, 0x80, 16 }, { 2, 0x40, 17 }, { 1, 0x08, 18 }, { 1, 0x10, 19 },
     };
     e.buttons = 0x80000000u;
     for (const auto& t : table) {
@@ -83,9 +81,11 @@ Expected ExpectedFor(const uint8_t* p)
         }
     }
     int32_t x = p[3] + 256 * p[4];
-    if (x >= 32768) x -= 65536;
+    if (x >= 32768)
+        x -= 65536;
     int32_t y = p[5] + 256 * p[6];
-    if (y >= 32768) y -= 65536;
+    if (y >= 32768)
+        y -= 65536;
     e.lx = x;
     e.ly = (y == -32768) ? 32767 : -y;
     e.lz = p[7] + 256u * p[8];
@@ -95,13 +95,11 @@ Expected ExpectedFor(const uint8_t* p)
     return e;
 }
 
-void CheckMapping(const uint8_t* plain, const GamepadData& g, int line)
-{
+void CheckMapping(const uint8_t* plain, const GamepadData& g, int line) {
     Expected e = ExpectedFor(plain);
     CHECK(g.buttons == e.buttons, "line %d buttons %08" PRIx32 " != %08" PRIx32, line, g.buttons, e.buttons);
     CHECK(g.lx == e.lx, "line %d lx %d != %d", line, g.lx, e.lx);
     CHECK(g.ly == e.ly, "line %d ly %d != %d", line, g.ly, e.ly);
-    // (lz and rz are i16 in GamepadData; the gun's Z is the 16 bits as they go on the wire)
     CHECK(static_cast<uint16_t>(g.lz) == e.lz, "line %d lz %u != %u", line, static_cast<uint16_t>(g.lz), e.lz);
     CHECK(g.rx == e.rx, "line %d rx %d != %d", line, g.rx, e.rx);
     CHECK(g.ry == e.ry, "line %d ry %d != %d", line, g.ry, e.ry);
@@ -110,8 +108,7 @@ void CheckMapping(const uint8_t* plain, const GamepadData& g, int line)
 
 // Serialise the way rust/src/handheld.rs does for REQ_GAMEPAD_DATA (id LE, then
 // the raw GamepadData bytes) and check the wire bytes the handheld will receive.
-void CheckWire(const GamepadData& g, uint32_t id, int line)
-{
+void CheckWire(const GamepadData& g, uint32_t id, int line) {
     uint8_t buf[20];
     memcpy(buf, &id, 4);
     memcpy(buf + 4, &g, sizeof(GamepadData));
@@ -127,8 +124,7 @@ void CheckWire(const GamepadData& g, uint32_t id, int line)
     CHECK(u16(18) == static_cast<uint16_t>(g.rz), "line %d wire rz", line);
 }
 
-void FixedCases()
-{
+void FixedCases() {
     // GamepadData must match the Rust #[repr(C, packed)] layout (16 bytes).
     static_assert(sizeof(GamepadData) == 16, "GamepadData size");
     static_assert(offsetof(GamepadData, buttons) == 0, "buttons offset");
@@ -153,14 +149,21 @@ void FixedCases()
     p[0] = 0x04 | 0x02 | 0x08;
     p[1] = 0x20 | 0x04 | 0x02 | 0x80 | 0x08 | 0x10;
     p[2] = 0x80 | 0x40;
-    p[3] = 0x00; p[4] = 0x80;  // X = -32768
-    p[5] = 0x00; p[6] = 0x80;  // Y = -32768 -> ly = 32767
-    p[7] = 0xFF; p[8] = 0xFF;  // Z = 65535
-    p[11] = 0x80; p[12] = 0xFF;
+    p[3] = 0x00;
+    p[4] = 0x80; // X = -32768
+    p[5] = 0x00;
+    p[6] = 0x80; // Y = -32768 -> ly = 32767
+    p[7] = 0xFF;
+    p[8] = 0xFF; // Z = 65535
+    p[11] = 0x80;
+    p[12] = 0xFF;
     g = guncon3::MapReport(p);
-    CHECK(g.buttons == (0x80000000u | 0x1 | 0x2 | 0x4 | 0x8 | 0x1000 | 0x400 | 0x200 | 0x10000 | 0x20000 | 0x40000 |
-                        0x80000),
-          "all buttons %08" PRIx32, g.buttons);
+    CHECK(
+        g.buttons
+            == (0x80000000u | 0x1 | 0x2 | 0x4 | 0x8 | 0x1000 | 0x400 | 0x200 | 0x10000 | 0x20000 | 0x40000 | 0x80000),
+        "all buttons %08" PRIx32,
+        g.buttons
+    );
     CHECK(g.lx == INT16_MIN, "lx min %d", g.lx);
     CHECK(g.ly == INT16_MAX, "ly from INT16_MIN %d", g.ly);
     CHECK(static_cast<uint16_t>(g.lz) == 0xFFFF, "lz %u", static_cast<uint16_t>(g.lz));
@@ -168,12 +171,15 @@ void FixedCases()
 
     // Y positive up becomes ly negative (up on screen = negative, positive down).
     memset(p, 0, sizeof(p));
-    p[3] = 0x34; p[4] = 0x12;  // X = 0x1234
-    p[5] = 0xFF; p[6] = 0x7F;  // Y = 32767 (up) -> -32767
+    p[3] = 0x34;
+    p[4] = 0x12; // X = 0x1234
+    p[5] = 0xFF;
+    p[6] = 0x7F; // Y = 32767 (up) -> -32767
     g = guncon3::MapReport(p);
     CHECK(g.lx == 0x1234, "lx %d", g.lx);
     CHECK(g.ly == -32767, "ly %d", g.ly);
-    p[5] = 0x00; p[6] = 0xF0;  // Y = -4096 (down) -> 4096
+    p[5] = 0x00;
+    p[6] = 0xF0; // Y = -4096 (down) -> 4096
     g = guncon3::MapReport(p);
     CHECK(g.ly == 4096, "ly %d", g.ly);
 
@@ -183,10 +189,9 @@ void FixedCases()
     CHECK(!guncon3::DecryptReport(zero_report, guncon3::kKey, out), "zero report accepted");
 }
 
-}  // namespace
+} // namespace
 
-int main(int argc, char** argv)
-{
+int main(int argc, char** argv) {
     if (argc != 2) {
         fprintf(stderr, "usage: %s <vectors-file>\n", argv[0]);
         return 2;
@@ -245,8 +250,14 @@ int main(int argc, char** argv)
     }
     fclose(f);
 
-    printf("vectors: %d valid (%d with the GunCon 3 key), %d corrupted, %d random (%d with a valid checksum)\n",
-           n_valid, n_fixed_key, n_corrupt, n_random, n_random_ok);
+    printf(
+        "vectors: %d valid (%d with the GunCon 3 key), %d corrupted, %d random (%d with a valid checksum)\n",
+        n_valid,
+        n_fixed_key,
+        n_corrupt,
+        n_random,
+        n_random_ok
+    );
     if (n_valid < 1000 || n_corrupt < 1000) {
         printf("FAIL: too few vectors\n");
         return 1;

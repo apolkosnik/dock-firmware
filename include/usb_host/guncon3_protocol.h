@@ -44,7 +44,7 @@ constexpr uint32_t kOffScreen = 1u << 18;
 constexpr uint32_t kOneEmitter = 1u << 19;
 /// Set on every GunCon 3 report: marks the data as light gun data.
 constexpr uint32_t kLightGun = 1u << 31;
-}  // namespace buttons
+} // namespace buttons
 
 /// Decrypt a 15-byte report with the given 8-byte key.
 ///
@@ -55,4 +55,4 @@ bool DecryptReport(const uint8_t report[kReportLen], const uint8_t key[kKeyLen],
 /// Map a decrypted report to the dock's GamepadData.
 GamepadData MapReport(const uint8_t decoded[kDecodedLen]);
 
-}  // namespace guncon3
+} // namespace guncon3

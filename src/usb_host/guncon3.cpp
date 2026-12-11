@@ -57,8 +57,7 @@ struct Guncon3Buffers {
 std::array<Guncon3, kMaxGuns> guns;
 CFG_TUH_MEM_SECTION Guncon3Buffers gun_bufs[kMaxGuns];
 
-Guncon3* FindByAddress(uint8_t dev_addr)
-{
+Guncon3* FindByAddress(uint8_t dev_addr) {
     for (auto& gun : guns) {
         if (gun.used && gun.dev_addr == dev_addr) {
             return &gun;
@@ -67,13 +66,11 @@ Guncon3* FindByAddress(uint8_t dev_addr)
     return nullptr;
 }
 
-size_t IndexOf(const Guncon3* gun)
-{
+size_t IndexOf(const Guncon3* gun) {
     return static_cast<size_t>(gun - guns.data());
 }
 
-bool SendKey(Guncon3* gun)
-{
+bool SendKey(Guncon3* gun) {
     if (gun->key_busy) {
         return false;
     }
@@ -88,8 +85,7 @@ bool SendKey(Guncon3* gun)
     return true;
 }
 
-bool QueueReport(Guncon3* gun)
-{
+bool QueueReport(Guncon3* gun) {
     uint8_t* buf = gun_bufs[IndexOf(gun)].in;
     if (!usbh_edpt_xfer(gun->dev_addr, gun->ep_in, buf, gun->ep_in_size)) {
         gun->polling = false;
@@ -100,8 +96,7 @@ bool QueueReport(Guncon3* gun)
     return true;
 }
 
-void HandleReport(Guncon3* gun, const uint8_t* report, uint32_t len)
-{
+void HandleReport(Guncon3* gun, const uint8_t* report, uint32_t len) {
     if (len < guncon3::kReportLen) {
         return;
     }
@@ -129,21 +124,18 @@ void HandleReport(Guncon3* gun, const uint8_t* report, uint32_t len)
     }
 }
 
-bool Guncon3Init(void)
-{
+bool Guncon3Init(void) {
     for (auto& gun : guns) {
-        gun = Guncon3 { };
+        gun = Guncon3{};
     }
     return true;
 }
 
-bool Guncon3Deinit(void)
-{
+bool Guncon3Deinit(void) {
     return Guncon3Init();
 }
 
-uint16_t Guncon3Open(uint8_t rhport, uint8_t dev_addr, const tusb_desc_interface_t* desc_itf, uint16_t max_len)
-{
+uint16_t Guncon3Open(uint8_t rhport, uint8_t dev_addr, const tusb_desc_interface_t* desc_itf, uint16_t max_len) {
     static_cast<void>(rhport);
 
     uint16_t vid = 0;
@@ -202,7 +194,7 @@ uint16_t Guncon3Open(uint8_t rhport, uint8_t dev_addr, const tusb_desc_interface
         return 0;
     }
 
-    *gun = Guncon3 { };
+    *gun = Guncon3{};
     gun->used = true;
     gun->dev_addr = dev_addr;
     gun->itf_num = desc_itf->bInterfaceNumber;
@@ -210,13 +202,18 @@ uint16_t Guncon3Open(uint8_t rhport, uint8_t dev_addr, const tusb_desc_interface
     gun->ep_out = ep_out;
     gun->ep_in_size = (ep_in_size == 0 || ep_in_size > kInBufLen) ? kInBufLen : ep_in_size;
 
-    log_info("GunCon3 opened: dev_addr=%u itf=%u ep_in=%02x(%u) ep_out=%02x", dev_addr, gun->itf_num, ep_in,
-             gun->ep_in_size, ep_out);
+    log_info(
+        "GunCon3 opened: dev_addr=%u itf=%u ep_in=%02x(%u) ep_out=%02x",
+        dev_addr,
+        gun->itf_num,
+        ep_in,
+        gun->ep_in_size,
+        ep_out
+    );
     return static_cast<uint16_t>(p_desc - reinterpret_cast<const uint8_t*>(desc_itf));
 }
 
-bool Guncon3SetConfig(uint8_t dev_addr, uint8_t itf_num)
-{
+bool Guncon3SetConfig(uint8_t dev_addr, uint8_t itf_num) {
     Guncon3* gun = FindByAddress(dev_addr);
     if (gun == nullptr) {
         usbh_driver_set_config_complete(dev_addr, itf_num);
@@ -235,14 +232,19 @@ bool Guncon3SetConfig(uint8_t dev_addr, uint8_t itf_num)
 
     uint8_t device_id[8];
     memset(device_id, 0, sizeof(device_id));
-    rust_event_gamepad_connected(gun->gamepad_id, guncon3::kGamepadKindLightGun, device_id, /* wired= */ true, /* has_analog= */ false);
+    rust_event_gamepad_connected(
+        gun->gamepad_id,
+        guncon3::kGamepadKindLightGun,
+        device_id,
+        /* wired= */ true,
+        /* has_analog= */ true
+    );
 
     usbh_driver_set_config_complete(dev_addr, itf_num);
     return true;
 }
 
-bool Guncon3XferCb(uint8_t dev_addr, uint8_t ep_addr, xfer_result_t result, uint32_t xferred_bytes)
-{
+bool Guncon3XferCb(uint8_t dev_addr, uint8_t ep_addr, xfer_result_t result, uint32_t xferred_bytes) {
     Guncon3* gun = FindByAddress(dev_addr);
     if (gun == nullptr) {
         return false;
@@ -274,8 +276,7 @@ bool Guncon3XferCb(uint8_t dev_addr, uint8_t ep_addr, xfer_result_t result, uint
     return false;
 }
 
-void Guncon3Close(uint8_t dev_addr)
-{
+void Guncon3Close(uint8_t dev_addr) {
     Guncon3* gun = FindByAddress(dev_addr);
     if (gun == nullptr) {
         return;
@@ -284,10 +285,10 @@ void Guncon3Close(uint8_t dev_addr)
     if (gun->mounted) {
         rust_event_gamepad_disconnected(gun->gamepad_id);
     }
-    *gun = Guncon3 { };
+    *gun = Guncon3{};
 }
 
-}  // namespace
+} // namespace
 
 const usbh_class_driver_t usbh_guncon3_driver = {
     .name = "GUNCON3",
